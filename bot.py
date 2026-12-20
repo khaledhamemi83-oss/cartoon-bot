@@ -1,6 +1,10 @@
 import os
 import asyncio
 from aiohttp import web
+
+loop = asyncio.new_event_loop()
+asyncio.set_event_loop(loop)
+
 from pyrogram import Client, filters
 
 API_ID = int(os.environ.get("API_ID"))
@@ -86,7 +90,8 @@ async def main():
     await runner.setup()
     site = web.TCPSite(runner, "0.0.0.0", PORT)
     await site.start()
+    print("Server started successfully!")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    loop.run_until_complete(main())
