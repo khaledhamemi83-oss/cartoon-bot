@@ -24,10 +24,7 @@ def get_video_info(video_path, thumb_path):
     duration, width, height = 1440, 1280, 720
     has_thumb = False
     try:
-        cmd = [
-            "ffprobe", "-v", "quiet", "-print_format", "json",
-            "-show_format", "-show_streams", video_path
-        ]
+        cmd = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", video_path]
         result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
         data = json.loads(result.stdout)
         if "format" in data and "duration" in data["format"]:
@@ -37,11 +34,7 @@ def get_video_info(video_path, thumb_path):
                 width = int(stream.get("width", 1280))
                 height = int(stream.get("height", 720))
                 break
-
-        subprocess.run(
-            ["ffmpeg", "-y", "-i", video_path, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path],
-            capture_output=True, timeout=15
-        )
+        subprocess.run(["ffmpeg", "-y", "-i", video_path, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path], capture_output=True, timeout=15)
         if os.path.exists(thumb_path):
             has_thumb = True
     except Exception:
@@ -54,18 +47,11 @@ async def handle_video(client, message):
     if not media:
         return
     stream_link = f"{APP_URL}/watch/{message.chat.id}/{message.id}.mp4"
-    await message.reply_text(
-        f"✅ **رابط البث المباشر:**\n\n`{stream_link}`",
-        quote=True
-    )
+    await message.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
 
 @bot.on_message(filters.private & filters.text)
 async def handle_text(client, message):
     if not message.text:
-        return
-
-    if message.text.strip() == "/start":
-        await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة واسمها لنشرها فوراً.")
         return
 
     url_match = re.search(r'(https?://[^\s]+)', message.text)
@@ -83,15 +69,14 @@ async def handle_text(client, message):
     temp_path = f"/tmp/{message.id}_{safe_filename}"
     thumb_path = f"/tmp/{message.id}_thumb.jpg"
 
-    status_msg = await message.reply_text("⏳ جاري سحب الحلقة إلى السيرفر...", quote=True)
+    status_msg = await message.reply_text("⏳ جاري سحب الحلقة...", quote=True)
 
     try:
         async with aiohttp.ClientSession() as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
-                    await status_msg.edit_text(f"❌ فشل التحميل (رمز الخطأ: {resp.status})")
+                    await status_msg.edit_text(f"❌ فشل التحميل ({resp.status})")
                     return
-
                 with open(temp_path, "wb") as f:
                     while True:
                         chunk = await resp.content.read(1024 * 1024)
@@ -99,43 +84,26 @@ async def handle_text(client, message):
                             break
                         f.write(chunk)
 
-        await status_msg.edit_text("📤 جاري تجهيز الصورة المصغرة ورفع الحلقة...")
-
+        await status_msg.edit_text("📤 جاري النشر في القناة...")
         duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
 
-        try:
-            target_chat = CHANNEL_ID
-            sent_msg = await client.send_video(
-                chat_id=target_chat,
-                video=temp_path,
-                file_name=safe_filename,
-                caption=custom_name if custom_name else None,
-                duration=duration,
-                width=width,
-                height=height,
-                thumb=thumb,
-                supports_streaming=True
-            )
-        except Exception:
-            target_chat = message.chat.id
-            sent_msg = await client.send_video(
-                chat_id=target_chat,
-                video=temp_path,
-                file_name=safe_filename,
-                caption=custom_name if custom_name else None,
-                duration=duration,
-                width=width,
-                height=height,
-                thumb=thumb,
-                supports_streaming=True
-            )
-
-        stream_link = f"{APP_URL}/watch/{target_chat}/{sent_msg.id}.mp4"
-        await status_msg.edit_text(
-            f"✅ **تم الرفع بنجاح!**\n\n"
-            f"🎬 **{custom_name if custom_name else 'الحلقة'}**\n"
-            f"🔗 **رابط البث المباشر لتطبيقك:**\n`{stream_link}`"
+        # نشر الفيديو في القناة
+        sent_msg = await client.send_video(
+            chat_id=CHANNEL_ID,
+            video=temp_path,
+            file_name=safe_filename,
+            caption=custom_name if custom_name else None,
+            duration=duration,
+            width=width,
+            height=height,
+            thumb=thumb,
+            supports_streaming=True
         )
+
+        # الرد برسالة واحدة تحتوي رابط البث المباشر في القناة (مثل الصورة الأولى تماماً)
+        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
+        await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
+        await status_msg.delete()
 
     except Exception as e:
         await status_msg.edit_text(f"❌ حدث خطأ:\n`{str(e)}`")
