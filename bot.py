@@ -94,6 +94,10 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
             os.remove(thumb_path)
         gc.collect()
 
+@bot.on_message(filters.chat(CHANNEL_ID))
+async def cache_channel(client, message):
+    pass
+
 @bot.on_message(filters.video | filters.document)
 async def handle_video(client, message):
     media = message.video or message.document
@@ -227,7 +231,6 @@ async def stream_handler(request):
         return web.Response(status=400, text="Invalid ID")
 
     try:
-        await bot.get_chat(chat_id)
         msg = await bot.get_messages(chat_id, msg_id)
         media = msg.video or msg.document
         if not msg or not media:
@@ -294,10 +297,6 @@ async def keep_alive():
 
 async def main():
     await bot.start()
-    try:
-        await bot.get_chat(CHANNEL_ID)
-    except Exception:
-        pass
     asyncio.create_task(keep_alive())
     app = web.Application()
     app.router.add_get("/", health_check)
