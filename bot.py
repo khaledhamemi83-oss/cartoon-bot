@@ -5,6 +5,7 @@ import asyncio
 import subprocess
 import aiohttp
 from aiohttp import web
+from urllib.parse import unquote
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
@@ -41,6 +42,47 @@ def get_video_info(video_path, thumb_path):
         pass
     return duration, width, height, (thumb_path if has_thumb else None)
 
+async def upload_single_episode(client, session, url, ep_title, msg_id_prefix, status_msg):
+    safe_filename = re.sub(r'[\\/*?:"<>|]', "", ep_title) + ".mp4"
+    temp_path = f"/tmp/{msg_id_prefix}_{safe_filename}"
+    thumb_path = f"/tmp/{msg_id_prefix}_thumb.jpg"
+
+    try:
+        async with session.get(url) as resp:
+            if resp.status != 200:
+                return False
+            with open(temp_path, "wb") as f:
+                while True:
+                    chunk = await resp.content.read(1024 * 1024)
+                    if not chunk:
+                        break
+                    f.write(chunk)
+
+        duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
+
+        sent_msg = await client.send_video(
+            chat_id=CHANNEL_ID,
+            video=temp_path,
+            file_name=safe_filename,
+            caption=ep_title,
+            duration=duration,
+            width=width,
+            height=height,
+            thumb=thumb,
+            supports_streaming=True
+        )
+
+        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
+        await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
+        return True
+    except Exception:
+        return False
+    finally:
+        if os.path.exists(temp_path):
+            os.remove(temp_path)
+        if os.path.exists(thumb_path):
+            os.remove(thumb_path)
+
 @bot.on_message(filters.video | filters.document)
 async def handle_video(client, message):
     media = message.video or message.document
@@ -59,59 +101,71 @@ async def handle_text(client, message):
         return
 
     raw_url = url_match.group(1)
+    custom_name = message.text.replace(raw_url, "").strip()
+
+    # إذا كان الرابط لصفحة موسم كامل على Archive.org
+    if "archive.org" in raw_url and not raw_url.lower().endswith(".mp4"):
+        parts = [p for p in raw_url.split("/") if p]
+        item_id = None
+        for key in ["details", "download"]:
+            if key in parts and parts.index(key) + 1 < len(parts):
+                item_id = parts[parts.index(key) + 1]
+                break
+
+        if not item_id:
+            await message.reply_text("❌ تعذر استخراج معرف الموسم من رابط Archive.org", quote=True)
+            return
+
+        status_msg = await message.reply_text("🔍 جاري فحص الموسم واستخراج قائمة الحلقات...", quote=True)
+        meta_url = f"https://archive.org{item_id}"
+
+        async with aiohttp.ClientSession() as session:
+            async with session.get(meta_url) as resp:
+                if resp.status != 200:
+                    await status_msg.edit_text("❌ فشل الوصول إلى بيانات الموسم.")
+                    return
+                meta = await resp.json()
+
+            files = meta.get("files", [])
+            mp4_files = [f["name"] for f in files if f.get("name", "").lower().endswith(".mp4")]
+            mp4_files.sort()
+
+            if not mp4_files:
+                await status_msg.edit_text("❌ لم يتم العثور على ملفات MP4 في هذا الرابط.")
+                return
+
+            show_title = custom_name if custom_name else item_id
+            total = len(mp4_files)
+            await status_msg.edit_text(f"🎬 تم العثور على **{total}** حلقة! سيبدأ السحب والنشر التلقائي الآن...")
+
+            success_count = 0
+            for idx, fname in enumerate(mp4_files, start=1):
+                ep_url = f"https://archive.org{item_id}/{fname}"
+                ep_caption = f"{show_title} - الحلقة {idx}"
+                await status_msg.edit_text(f"⏳ جاري سحب ورفع **{ep_caption}** ({idx} من {total})...")
+                ok = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}", status_msg)
+                if ok:
+                    success_count += 1
+                await asyncio.sleep(2)
+
+            await status_msg.edit_text(f"🎉 اكتمل رفع الموسم بنجاح! تم نشر **{success_count}** من أصل **{total}** حلقة في القناة.")
+        return
+
+    # التعامل مع الروابط الفردية (حلقة واحدة) كما في السابق
     url = raw_url
     if "pixeldrain.com" in url:
         file_id = url.rstrip("/").split("/")[-1].split("?")[0]
-        url = "https://pixeldrain.com" + "/api/file/" + file_id
+        url = "https://pixeldrain.com" + file_id
 
-    custom_name = message.text.replace(raw_url, "").strip()
-    safe_filename = (re.sub(r'[\\/*?:"<>|]', "", custom_name) + ".mp4") if custom_name else "episode.mp4"
-    temp_path = f"/tmp/{message.id}_{safe_filename}"
-    thumb_path = f"/tmp/{message.id}_thumb.jpg"
-
+    ep_title = custom_name if custom_name else "episode"
     status_msg = await message.reply_text("⏳ جاري سحب الحلقة...", quote=True)
 
-    try:
-        async with aiohttp.ClientSession() as session:
-            async with session.get(url) as resp:
-                if resp.status != 200:
-                    await status_msg.edit_text(f"❌ فشل التحميل ({resp.status})")
-                    return
-                with open(temp_path, "wb") as f:
-                    while True:
-                        chunk = await resp.content.read(1024 * 1024)
-                        if not chunk:
-                            break
-                        f.write(chunk)
-
-        await status_msg.edit_text("📤 جاري النشر في القناة...")
-        duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
-
-        # نشر الفيديو في القناة
-        sent_msg = await client.send_video(
-            chat_id=CHANNEL_ID,
-            video=temp_path,
-            file_name=safe_filename,
-            caption=custom_name if custom_name else None,
-            duration=duration,
-            width=width,
-            height=height,
-            thumb=thumb,
-            supports_streaming=True
-        )
-
-        # الرد برسالة واحدة تحتوي رابط البث المباشر في القناة (مثل الصورة الأولى تماماً)
-        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
-        await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
-        await status_msg.delete()
-
-    except Exception as e:
-        await status_msg.edit_text(f"❌ حدث خطأ:\n`{str(e)}`")
-    finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        if os.path.exists(thumb_path):
-            os.remove(thumb_path)
+    async with aiohttp.ClientSession() as session:
+        ok = await upload_single_episode(client, session, url, ep_title, str(message.id), status_msg)
+        if ok:
+            await status_msg.delete()
+        else:
+            await status_msg.edit_text("❌ فشل تحميل أو رفع الحلقة.")
 
 async def stream_handler(request):
     try:
