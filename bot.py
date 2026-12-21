@@ -45,7 +45,6 @@ def get_video_info(video_path, thumb_path):
     except Exception:
         pass
     return duration, width, height, (thumb_path if has_thumb else None)
-
 async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
     safe_filename = re.sub(r'[\\/*?:"<>|]', "", ep_title) + ".mp4"
     temp_path = f"/tmp/{msg_id_prefix}_{safe_filename}"
@@ -94,6 +93,7 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
         if os.path.exists(thumb_path):
             os.remove(thumb_path)
         gc.collect()
+
 @bot.on_message(filters.video | filters.document)
 async def handle_video(client, message):
     media = message.video or message.document
@@ -101,7 +101,6 @@ async def handle_video(client, message):
         return
     stream_link = f"{APP_URL}/watch/{message.chat.id}/{message.id}.mp4"
     await message.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
-
 @bot.on_message(filters.private & filters.text)
 async def handle_text(client, message):
     if not message.text:
@@ -161,7 +160,6 @@ async def handle_text(client, message):
             if not mp4_files:
                 await status_msg.edit_text("❌ لم يتم العثور على ملفات MP4 في هذا الرابط.")
                 return
-
             total = len(mp4_files)
             start_idx = max(1, start_ep)
             end_idx = min(total, end_ep)
@@ -206,6 +204,7 @@ async def handle_text(client, message):
 
             await status_msg.edit_text(summary)
         return
+
     url = raw_url
     if PIXELDRAIN_HOST in url:
         file_id = url.rstrip("/").split("/")[-1].split("?")[0]
@@ -220,7 +219,6 @@ async def handle_text(client, message):
             await status_msg.delete()
         else:
             await status_msg.edit_text(f"❌ فشل تحميل أو رفع الحلقة:\n`{res}`")
-
 async def stream_handler(request):
     try:
         chat_id = int(request.match_info["chat_id"])
@@ -228,31 +226,36 @@ async def stream_handler(request):
     except ValueError:
         return web.Response(status=400, text="Invalid ID")
 
-    msg = await bot.get_messages(chat_id, msg_id)
-    media = msg.video or msg.document
-    if not msg or not media:
-        return web.Response(status=404, text="Video not found")
+    try:
+        msg = await bot.get_messages(chat_id, msg_id)
+        media = msg.video or msg.document
+        if not msg or not media:
+            return web.Response(status=404, text="Video not found")
+    except Exception as e:
+        return web.Response(status=500, text=str(e))
 
     file_size = media.file_size
     range_header = request.headers.get("Range")
     start, end, status = 0, file_size - 1, 200
+
+    headers = {
+        "Content-Type": "video/mp4",
+        "Accept-Ranges": "bytes",
+        "Access-Control-Allow-Origin": "*",
+    }
 
     if range_header:
         bytes_range = range_header.replace("bytes=", "").split("-")
         start = int(bytes_range[0]) if bytes_range[0] else 0
         end = int(bytes_range[1]) if len(bytes_range) > 1 and bytes_range[1] else file_size - 1
         status = 206
+        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+
+    headers["Content-Length"] = str(end - start + 1)
 
     chunk_size = 1024 * 1024
     offset = start // chunk_size
     first_chunk_cut = start % chunk_size
-
-    headers = {
-        "Content-Type": "video/mp4",
-        "Accept-Ranges": "bytes",
-        "Content-Length": str(end - start + 1),
-        "Content-Range": f"bytes {start}-{end}/{file_size}",
-    }
 
     response = web.StreamResponse(status=status, headers=headers)
     await response.prepare(request)
@@ -260,16 +263,19 @@ async def stream_handler(request):
     bytes_sent = 0
     total_to_send = end - start + 1
 
-    async for chunk in bot.stream_media(msg, offset=offset):
-        if first_chunk_cut > 0:
-            chunk = chunk[first_chunk_cut:]
-            first_chunk_cut = 0
-        if bytes_sent + len(chunk) > total_to_send:
-            chunk = chunk[:total_to_send - bytes_sent]
-        await response.write(chunk)
-        bytes_sent += len(chunk)
-        if bytes_sent >= total_to_send:
-            break
+    try:
+        async for chunk in bot.stream_media(msg, offset=offset):
+            if first_chunk_cut > 0:
+                chunk = chunk[first_chunk_cut:]
+                first_chunk_cut = 0
+            if bytes_sent + len(chunk) > total_to_send:
+                chunk = chunk[:total_to_send - bytes_sent]
+            await response.write(chunk)
+            bytes_sent += len(chunk)
+            if bytes_sent >= total_to_send:
+                break
+    except Exception:
+        pass
 
     return response
 
