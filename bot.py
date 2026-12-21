@@ -29,8 +29,16 @@ async def handle_video(client, message):
         quote=True
     )
 
-@bot.on_message(filters.private & filters.text)
-async def handle_url_upload(client, message):
+@bot.on_message(filters.text)
+async def handle_text(client, message):
+    if not message.text:
+        return
+
+    # للرد على /start والتأكد أن البوت يسمع رسائلك
+    if message.text.strip() == "/start":
+        await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة الآن وسأرفعها لقناتك فوراً.")
+        return
+
     url_match = re.search(r'(https?://[^\s]+)', message.text)
     if not url_match:
         return
@@ -49,7 +57,7 @@ async def handle_url_upload(client, message):
         async with aiohttp.ClientSession() as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
-                    await status_msg.edit_text(f"❌ فشل التحميل من الرابط (رمز الخطأ: {resp.status})")
+                    await status_msg.edit_text(f"❌ فشل التحميل (رمز الخطأ: {resp.status})")
                     return
 
                 with open(temp_path, "wb") as f:
