@@ -34,7 +34,6 @@ async def handle_text(client, message):
     if not message.text:
         return
 
-    # للرد على /start والتأكد أن البوت يسمع رسائلك
     if message.text.strip() == "/start":
         await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة الآن وسأرفعها لقناتك فوراً.")
         return
