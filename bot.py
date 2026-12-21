@@ -5,6 +5,7 @@ import json
 import asyncio
 import subprocess
 import aiohttp
+import imageio_ffmpeg
 from aiohttp import web
 from urllib.parse import quote
 
@@ -22,36 +23,27 @@ CHANNEL_ID = -1005788546296
 
 ARCHIVE_HOST = ".".join(["archive", "org"])
 PIXELDRAIN_HOST = ".".join(["pixeldrain", "com"])
+FFMPEG_BIN = imageio_ffmpeg.get_ffmpeg_exe()
 
 bot = Client("stream_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
 def process_and_compress_video(raw_path, out_path, thumb_path):
-    duration, width, height = 1440, 854, 480
+    duration, width, height = 1440, 640, 360
     has_thumb = False
     try:
         cmd_compress = [
-            "ffmpeg", "-y", "-i", raw_path,
-            "-vf", "scale=-2:480",
-            "-c:v", "libx264", "-crf", "28", "-preset", "ultrafast",
-            "-c:a", "aac", "-b:a", "96k",
+            FFMPEG_BIN, "-y", "-i", raw_path,
+            "-vf", "scale=-2:360",
+            "-c:v", "libx264", "-b:v", "75k", "-maxrate", "85k", "-bufsize", "170k",
+            "-preset", "ultrafast",
+            "-c:a", "aac", "-b:a", "24k", "-ac", "1",
             "-movflags", "+faststart",
             out_path
         ]
-        subprocess.run(cmd_compress, capture_output=True, timeout=480)
+        subprocess.run(cmd_compress, capture_output=True, timeout=540)
         target = out_path if (os.path.exists(out_path) and os.path.getsize(out_path) > 10000) else raw_path
 
-        cmd_probe = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", target]
-        result = subprocess.run(cmd_probe, capture_output=True, text=True, timeout=15)
-        data = json.loads(result.stdout)
-        if "format" in data and "duration" in data["format"]:
-            duration = int(float(data["format"]["duration"]))
-        for stream in data.get("streams", []):
-            if stream.get("codec_type") == "video":
-                width = int(stream.get("width", 854))
-                height = int(stream.get("height", 480))
-                break
-
-        subprocess.run(["ffmpeg", "-y", "-i", target, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path], capture_output=True, timeout=15)
+        subprocess.run([FFMPEG_BIN, "-y", "-i", target, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path], capture_output=True, timeout=20)
         if os.path.exists(thumb_path):
             has_thumb = True
         return target, duration, width, height, (thumb_path if has_thumb else None)
