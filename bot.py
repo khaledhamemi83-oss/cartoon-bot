@@ -25,29 +25,42 @@ PIXELDRAIN_HOST = ".".join(["pixeldrain", "com"])
 
 bot = Client("stream_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
-def get_video_info(video_path, thumb_path):
-    duration, width, height = 1440, 1280, 720
+def process_and_compress_video(raw_path, out_path, thumb_path):
+    duration, width, height = 1440, 854, 480
     has_thumb = False
     try:
-        cmd = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", video_path]
-        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        cmd_compress = [
+            "ffmpeg", "-y", "-i", raw_path,
+            "-vf", "scale=-2:480",
+            "-c:v", "libx264", "-crf", "28", "-preset", "ultrafast",
+            "-c:a", "aac", "-b:a", "96k",
+            "-movflags", "+faststart",
+            out_path
+        ]
+        subprocess.run(cmd_compress, capture_output=True, timeout=480)
+        target = out_path if (os.path.exists(out_path) and os.path.getsize(out_path) > 10000) else raw_path
+
+        cmd_probe = ["ffprobe", "-v", "quiet", "-print_format", "json", "-show_format", "-show_streams", target]
+        result = subprocess.run(cmd_probe, capture_output=True, text=True, timeout=15)
         data = json.loads(result.stdout)
         if "format" in data and "duration" in data["format"]:
             duration = int(float(data["format"]["duration"]))
         for stream in data.get("streams", []):
             if stream.get("codec_type") == "video":
-                width = int(stream.get("width", 1280))
-                height = int(stream.get("height", 720))
+                width = int(stream.get("width", 854))
+                height = int(stream.get("height", 480))
                 break
-        subprocess.run(["ffmpeg", "-y", "-i", video_path, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path], capture_output=True, timeout=15)
+
+        subprocess.run(["ffmpeg", "-y", "-i", target, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path], capture_output=True, timeout=15)
         if os.path.exists(thumb_path):
             has_thumb = True
+        return target, duration, width, height, (thumb_path if has_thumb else None)
     except Exception:
-        pass
-    return duration, width, height, (thumb_path if has_thumb else None)
-async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
+        return raw_path, duration, width, height, None
+async def upload_single_episode(client, session, url, ep_title, msg_id_prefix, status_msg=None):
     safe_filename = re.sub(r'[\\/*?:"<>|]', "", ep_title) + ".mp4"
-    temp_path = f"/tmp/{msg_id_prefix}_{safe_filename}"
+    raw_path = f"/tmp/raw_{msg_id_prefix}_{safe_filename}"
+    out_path = f"/tmp/opt_{msg_id_prefix}_{safe_filename}"
     thumb_path = f"/tmp/{msg_id_prefix}_thumb.jpg"
 
     try:
@@ -56,19 +69,33 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
         async with session.get(url, headers=headers, timeout=timeout) as resp:
             if resp.status != 200:
                 return f"HTTP {resp.status}"
-            with open(temp_path, "wb") as f:
+            with open(raw_path, "wb") as f:
                 while True:
                     chunk = await resp.content.read(1024 * 1024)
                     if not chunk:
                         break
                     f.write(chunk)
 
-        duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
+        if status_msg:
+            try:
+                await status_msg.edit_text(f"⚙️ جاري ضغط وتسريع **{ep_title}** لتعمل بسرعة على أي إنترنت...")
+            except Exception:
+                pass
+
+        final_path, duration, width, height, thumb = await asyncio.to_thread(
+            process_and_compress_video, raw_path, out_path, thumb_path
+        )
+
+        if status_msg:
+            try:
+                await status_msg.edit_text(f"⬆️ جاري رفع **{ep_title}** إلى القناة...")
+            except Exception:
+                pass
 
         sent_msg = await asyncio.wait_for(
             client.send_video(
                 chat_id=CHANNEL_ID,
-                video=temp_path,
+                video=final_path,
                 file_name=safe_filename,
                 caption=ep_title,
                 duration=duration,
@@ -84,14 +111,13 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
         await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
         return "OK"
     except asyncio.TimeoutError:
-        return "انتهت مهلة التحميل أو الرفع (Timeout)"
+        return "انتهت مهلة التحميل أو الضغط (Timeout)"
     except Exception as e:
         return str(e)
     finally:
-        if os.path.exists(temp_path):
-            os.remove(temp_path)
-        if os.path.exists(thumb_path):
-            os.remove(thumb_path)
+        for p in [raw_path, out_path, thumb_path]:
+            if os.path.exists(p):
+                os.remove(p)
         gc.collect()
 
 @bot.on_message(filters.chat(CHANNEL_ID))
@@ -117,7 +143,7 @@ async def handle_text(client, message):
     raw_url = url_match.group(1)
     rest_text = message.text.replace(raw_url, "").strip()
 
-    start_ep, end_ep = 1, 10
+    start_ep, end_ep = 1, 5
     range_match = re.search(r'(\d+)\s*[-:]\s*(\d+)', rest_text)
     if range_match:
         start_ep = int(range_match.group(1))
@@ -176,7 +202,7 @@ async def handle_text(client, message):
             batch_count = end_idx - start_idx + 1
             await status_msg.edit_text(
                 f"🎬 تم العثور على **{total}** حلقة.\n"
-                f"📦 سيتم الآن سحب ورفع **{batch_count}** حلقات (من **{start_idx}** إلى **{end_idx}**)..."
+                f"📦 سيتم الآن سحب وضغط ورفع **{batch_count}** حلقات (من **{start_idx}** إلى **{end_idx}**)..."
             )
 
             success_count = 0
@@ -188,8 +214,8 @@ async def handle_text(client, message):
                 ep_url = f"https://{ARCHIVE_HOST}/download/{item_id}/{encoded_fname}"
                 ep_caption = f"{show_title} - الحلقة {idx}"
 
-                await status_msg.edit_text(f"⏳ جاري سحب ورفع **{ep_caption}** ({idx} من {end_idx})...")
-                res = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}")
+                await status_msg.edit_text(f"⏳ جاري تحميل **{ep_caption}** ({idx} من {end_idx})...")
+                res = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}", status_msg)
 
                 if res == "OK":
                     success_count += 1
@@ -203,8 +229,8 @@ async def handle_text(client, message):
                 summary += "\n\n⚠️ حلقات تعذر رفعها:\n" + "\n".join(failed_eps)
             if end_idx < total:
                 next_start = end_idx + 1
-                next_end = min(total, end_idx + 10)
-                summary += f"\n\n👉 لاستكمال الـ 10 حلقات التالية، أرسل:\n`{raw_url} {show_title} {next_start}-{next_end}`"
+                next_end = min(total, end_idx + 5)
+                summary += f"\n\n👉 لاستكمال الـ 5 حلقات التالية، أرسل:\n`{raw_url} {show_title} {next_start}-{next_end}`"
 
             await status_msg.edit_text(summary)
         return
@@ -218,7 +244,7 @@ async def handle_text(client, message):
     status_msg = await message.reply_text("⏳ جاري سحب الحلقة...", quote=True)
 
     async with aiohttp.ClientSession() as session:
-        res = await upload_single_episode(client, session, url, ep_title, str(message.id))
+        res = await upload_single_episode(client, session, url, ep_title, str(message.id), status_msg)
         if res == "OK":
             await status_msg.delete()
         else:
