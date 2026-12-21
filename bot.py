@@ -65,7 +65,7 @@ async def handle_text(client, message):
         return
 
     if message.text.strip() == "/start":
-        await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة واسمها لنشرها في قناتك فوراً.")
+        await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة واسمها لنشرها فوراً.")
         return
 
     url_match = re.search(r'(https?://[^\s]+)', message.text)
@@ -99,25 +99,40 @@ async def handle_text(client, message):
                             break
                         f.write(chunk)
 
-        await status_msg.edit_text("📤 جاري تجهيز الصورة المصغرة ورفع الحلقة للقناة...")
+        await status_msg.edit_text("📤 جاري تجهيز الصورة المصغرة ورفع الحلقة...")
 
         duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
 
-        sent_msg = await client.send_video(
-            chat_id=CHANNEL_ID,
-            video=temp_path,
-            file_name=safe_filename,
-            caption=custom_name if custom_name else None,
-            duration=duration,
-            width=width,
-            height=height,
-            thumb=thumb,
-            supports_streaming=True
-        )
+        try:
+            target_chat = CHANNEL_ID
+            sent_msg = await client.send_video(
+                chat_id=target_chat,
+                video=temp_path,
+                file_name=safe_filename,
+                caption=custom_name if custom_name else None,
+                duration=duration,
+                width=width,
+                height=height,
+                thumb=thumb,
+                supports_streaming=True
+            )
+        except Exception:
+            target_chat = message.chat.id
+            sent_msg = await client.send_video(
+                chat_id=target_chat,
+                video=temp_path,
+                file_name=safe_filename,
+                caption=custom_name if custom_name else None,
+                duration=duration,
+                width=width,
+                height=height,
+                thumb=thumb,
+                supports_streaming=True
+            )
 
-        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
+        stream_link = f"{APP_URL}/watch/{target_chat}/{sent_msg.id}.mp4"
         await status_msg.edit_text(
-            f"✅ **تم النشر في القناة بنجاح!**\n\n"
+            f"✅ **تم الرفع بنجاح!**\n\n"
             f"🎬 **{custom_name if custom_name else 'الحلقة'}**\n"
             f"🔗 **رابط البث المباشر لتطبيقك:**\n`{stream_link}`"
         )
