@@ -1,5 +1,6 @@
 import os
 import re
+import gc
 import json
 import asyncio
 import subprocess
@@ -52,7 +53,8 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
 
     try:
         headers = {"User-Agent": "Mozilla/5.0"}
-        async with session.get(url, headers=headers) as resp:
+        timeout = aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=60)
+        async with session.get(url, headers=headers, timeout=timeout) as resp:
             if resp.status != 200:
                 return f"HTTP {resp.status}"
             with open(temp_path, "wb") as f:
@@ -64,21 +66,26 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
 
         duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
 
-        sent_msg = await client.send_video(
-            chat_id=CHANNEL_ID,
-            video=temp_path,
-            file_name=safe_filename,
-            caption=ep_title,
-            duration=duration,
-            width=width,
-            height=height,
-            thumb=thumb,
-            supports_streaming=True
+        sent_msg = await asyncio.wait_for(
+            client.send_video(
+                chat_id=CHANNEL_ID,
+                video=temp_path,
+                file_name=safe_filename,
+                caption=ep_title,
+                duration=duration,
+                width=width,
+                height=height,
+                thumb=thumb,
+                supports_streaming=True
+            ),
+            timeout=600
         )
 
         stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
         await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
         return "OK"
+    except asyncio.TimeoutError:
+        return "انتهت مهلة التحميل أو الرفع (Timeout)"
     except Exception as e:
         return str(e)
     finally:
@@ -86,6 +93,7 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
             os.remove(temp_path)
         if os.path.exists(thumb_path):
             os.remove(thumb_path)
+        gc.collect()
 @bot.on_message(filters.video | filters.document)
 async def handle_video(client, message):
     media = message.video or message.document
@@ -104,7 +112,16 @@ async def handle_text(client, message):
         return
 
     raw_url = url_match.group(1)
-    custom_name = message.text.replace(raw_url, "").strip()
+    rest_text = message.text.replace(raw_url, "").strip()
+
+    start_ep, end_ep = 1, 10
+    range_match = re.search(r'(\d+)\s*[-:]\s*(\d+)', rest_text)
+    if range_match:
+        start_ep = int(range_match.group(1))
+        end_ep = int(range_match.group(2))
+        custom_name = rest_text.replace(range_match.group(0), "").strip()
+    else:
+        custom_name = rest_text
 
     if ARCHIVE_HOST in raw_url and not raw_url.lower().endswith(".mp4"):
         parts = [p for p in raw_url.split("/") if p]
@@ -122,11 +139,15 @@ async def handle_text(client, message):
         meta_url = f"https://{ARCHIVE_HOST}/metadata/{item_id}"
 
         async with aiohttp.ClientSession() as session:
-            async with session.get(meta_url) as resp:
-                if resp.status != 200:
-                    await status_msg.edit_text("❌ فشل الوصول إلى بيانات الموسم.")
-                    return
-                meta = await resp.json()
+            try:
+                async with session.get(meta_url, timeout=30) as resp:
+                    if resp.status != 200:
+                        await status_msg.edit_text("❌ فشل الوصول إلى بيانات الموسم.")
+                        return
+                    meta = await resp.json()
+            except Exception as e:
+                await status_msg.edit_text(f"❌ خطأ في الاتصال بالموقع:\n`{e}`")
+                return
 
             files = meta.get("files", [])
             mp4_files = [
@@ -141,28 +162,49 @@ async def handle_text(client, message):
                 await status_msg.edit_text("❌ لم يتم العثور على ملفات MP4 في هذا الرابط.")
                 return
 
-            show_title = custom_name if custom_name else item_id
             total = len(mp4_files)
-            await status_msg.edit_text(f"🎬 تم العثور على **{total}** حلقة! سيبدأ السحب والنشر التلقائي الآن...")
+            start_idx = max(1, start_ep)
+            end_idx = min(total, end_ep)
+
+            if start_idx > total:
+                await status_msg.edit_text(f"❌ رقم البداية ({start_idx}) أكبر من عدد الحلقات المتوفرة ({total}).")
+                return
+
+            show_title = custom_name if custom_name else item_id
+            batch_count = end_idx - start_idx + 1
+            await status_msg.edit_text(
+                f"🎬 تم العثور على **{total}** حلقة.\n"
+                f"📦 سيتم الآن سحب ورفع **{batch_count}** حلقات (من **{start_idx}** إلى **{end_idx}**)..."
+            )
 
             success_count = 0
-            last_error = ""
-            for idx, fname in enumerate(mp4_files, start=1):
+            failed_eps = []
+
+            for idx in range(start_idx, end_idx + 1):
+                fname = mp4_files[idx - 1]
                 encoded_fname = quote(fname)
                 ep_url = f"https://{ARCHIVE_HOST}/download/{item_id}/{encoded_fname}"
                 ep_caption = f"{show_title} - الحلقة {idx}"
-                await status_msg.edit_text(f"⏳ جاري سحب ورفع **{ep_caption}** ({idx} من {total})...")
+
+                await status_msg.edit_text(f"⏳ جاري سحب ورفع **{ep_caption}** ({idx} من {end_idx})...")
                 res = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}")
+
                 if res == "OK":
                     success_count += 1
                 else:
-                    last_error = res
-                await asyncio.sleep(2)
+                    failed_eps.append(f"الحلقة {idx}: {res}")
 
-            if success_count == 0 and last_error:
-                await status_msg.edit_text(f"❌ فشل رفع الحلقات. السبب:\n`{last_error}`")
-            else:
-                await status_msg.edit_text(f"🎉 اكتمل رفع الموسم بنجاح! تم نشر **{success_count}** من أصل **{total}** حلقة في القناة.")
+                await asyncio.sleep(3)
+
+            summary = f"🎉 انتهت الدفعة! تم رفع **{success_count}** من أصل **{batch_count}** حلقات (من {start_idx} إلى {end_idx})."
+            if failed_eps:
+                summary += "\n\n⚠️ حلقات تعذر رفعها:\n" + "\n".join(failed_eps)
+            if end_idx < total:
+                next_start = end_idx + 1
+                next_end = min(total, end_idx + 10)
+                summary += f"\n\n👉 لاستكمال الـ 10 حلقات التالية، أرسل:\n`{raw_url} {show_title} {next_start}-{next_end}`"
+
+            await status_msg.edit_text(summary)
         return
 
     url = raw_url
