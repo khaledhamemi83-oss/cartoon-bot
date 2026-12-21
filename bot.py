@@ -206,7 +206,6 @@ async def handle_text(client, message):
 
             await status_msg.edit_text(summary)
         return
-
     url = raw_url
     if PIXELDRAIN_HOST in url:
         file_id = url.rstrip("/").split("/")[-1].split("?")[0]
@@ -277,8 +276,18 @@ async def stream_handler(request):
 async def health_check(request):
     return web.Response(text="Bot is running!")
 
+async def keep_alive():
+    while True:
+        await asyncio.sleep(300)
+        try:
+            async with aiohttp.ClientSession() as session:
+                await session.get(APP_URL, timeout=10)
+        except Exception:
+            pass
+
 async def main():
     await bot.start()
+    asyncio.create_task(keep_alive())
     app = web.Application()
     app.router.add_get("/", health_check)
     app.router.add_get("/watch/{chat_id}/{msg_id}.mp4", stream_handler)
