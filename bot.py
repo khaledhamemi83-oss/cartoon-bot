@@ -1,6 +1,8 @@
 import os
 import re
+import json
 import asyncio
+import subprocess
 import aiohttp
 from aiohttp import web
 
@@ -14,8 +16,37 @@ API_HASH = os.environ.get("API_HASH")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 APP_URL = os.environ.get("APP_URL").rstrip("/")
 PORT = int(os.environ.get("PORT", 8080))
+CHANNEL_ID = -1005788546296
 
 bot = Client("stream_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+
+def get_video_info(video_path, thumb_path):
+    duration, width, height = 1440, 1280, 720
+    has_thumb = False
+    try:
+        cmd = [
+            "ffprobe", "-v", "quiet", "-print_format", "json",
+            "-show_format", "-show_streams", video_path
+        ]
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=15)
+        data = json.loads(result.stdout)
+        if "format" in data and "duration" in data["format"]:
+            duration = int(float(data["format"]["duration"]))
+        for stream in data.get("streams", []):
+            if stream.get("codec_type") == "video":
+                width = int(stream.get("width", 1280))
+                height = int(stream.get("height", 720))
+                break
+
+        subprocess.run(
+            ["ffmpeg", "-y", "-i", video_path, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path],
+            capture_output=True, timeout=15
+        )
+        if os.path.exists(thumb_path):
+            has_thumb = True
+    except Exception:
+        pass
+    return duration, width, height, (thumb_path if has_thumb else None)
 
 @bot.on_message(filters.video | filters.document)
 async def handle_video(client, message):
@@ -34,11 +65,7 @@ async def handle_text(client, message):
         return
 
     if message.text.strip() == "/start":
-        await message.reply_text(
-            "👋 **أهلاً بك!**\n\n"
-            "أرسل لي رابط الحلقة واكتب بجانبه الاسم الذي تريده، مثلاً:\n"
-            "`https://pixeldrain.com هزيم الرعد الحلقة 4`"
-        )
+        await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة واسمها لنشرها في قناتك فوراً.")
         return
 
     url_match = re.search(r'(https?://[^\s]+)', message.text)
@@ -51,14 +78,10 @@ async def handle_text(client, message):
         file_id = url.rstrip("/").split("/")[-1].split("?")[0]
         url = "https://pixeldrain.com" + "/api/file/" + file_id
 
-    # استخراج الاسم الجديد من رسالتك لتعديل اسم الملف وعنوان الفيديو
     custom_name = message.text.replace(raw_url, "").strip()
-    if custom_name:
-        safe_filename = re.sub(r'[\\/*?:"<>|]', "", custom_name) + ".mp4"
-    else:
-        safe_filename = "episode.mp4"
-
+    safe_filename = (re.sub(r'[\\/*?:"<>|]', "", custom_name) + ".mp4") if custom_name else "episode.mp4"
     temp_path = f"/tmp/{message.id}_{safe_filename}"
+    thumb_path = f"/tmp/{message.id}_thumb.jpg"
 
     status_msg = await message.reply_text("⏳ جاري سحب الحلقة إلى السيرفر...", quote=True)
 
@@ -66,7 +89,7 @@ async def handle_text(client, message):
         async with aiohttp.ClientSession() as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
-                    await status_msg.edit_text(f"❌ فشل التحميل من الرابط (رمز الخطأ: {resp.status})")
+                    await status_msg.edit_text(f"❌ فشل التحميل (رمز الخطأ: {resp.status})")
                     return
 
                 with open(temp_path, "wb") as f:
@@ -76,19 +99,26 @@ async def handle_text(client, message):
                             break
                         f.write(chunk)
 
-        await status_msg.edit_text("📤 جاري رفع الحلقة إليك بالاسم الجديد...")
+        await status_msg.edit_text("📤 جاري تجهيز الصورة المصغرة ورفع الحلقة للقناة...")
+
+        duration, width, height, thumb = await asyncio.to_thread(get_video_info, temp_path, thumb_path)
 
         sent_msg = await client.send_video(
-            chat_id=message.chat.id,
+            chat_id=CHANNEL_ID,
             video=temp_path,
             file_name=safe_filename,
-            caption=f"🎬 **{custom_name}**" if custom_name else None,
+            caption=custom_name if custom_name else None,
+            duration=duration,
+            width=width,
+            height=height,
+            thumb=thumb,
             supports_streaming=True
         )
 
-        stream_link = f"{APP_URL}/watch/{message.chat.id}/{sent_msg.id}.mp4"
+        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
         await status_msg.edit_text(
-            f"✅ **تم الرفع بنجاح!**\n\n"
+            f"✅ **تم النشر في القناة بنجاح!**\n\n"
+            f"🎬 **{custom_name if custom_name else 'الحلقة'}**\n"
             f"🔗 **رابط البث المباشر لتطبيقك:**\n`{stream_link}`"
         )
 
@@ -97,6 +127,8 @@ async def handle_text(client, message):
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
+        if os.path.exists(thumb_path):
+            os.remove(thumb_path)
 
 async def stream_handler(request):
     try:
