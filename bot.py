@@ -36,15 +36,12 @@ async def handle_url_upload(client, message):
         return
 
     url = url_match.group(1)
-    # تحويل رابط صفحة Pixeldrain العادي إلى رابط تحميل مباشر تلقائياً
-    if "https://pixeldrain.com" in url:
-        file_id = url.split("/u/")[-1].split("?")[0].split("/")[0]
+    if "pixeldrain.com" in url:
+        file_id = url.rstrip("/").split("/")[-1].split("?")[0]
         url = f"https://pixeldrain.com{file_id}"
 
-    # استخراج عنوان الحلقة إذا كتبته مع الرابط في نفس الرسالة
     custom_caption = message.text.replace(url_match.group(1), "").strip()
-    file_name = "episode.mp4"
-    temp_path = f"/tmp/{message.id}_{file_name}"
+    temp_path = f"/tmp/{message.id}_episode.mp4"
 
     status_msg = await message.reply_text("⏳ جاري سحب الحلقة إلى السيرفر...", quote=True)
 
@@ -78,7 +75,7 @@ async def handle_url_upload(client, message):
         )
 
     except Exception as e:
-        await status_msg.edit_text(f"❌ حدث خطأ أثناء العملية:\n`{str(e)}`")
+        await status_msg.edit_text(f"❌ حدث خطأ:\n`{str(e)}`")
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
