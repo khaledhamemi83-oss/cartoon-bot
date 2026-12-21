@@ -246,16 +246,20 @@ async def stream_handler(request):
         "Content-Type": "video/mp4",
         "Accept-Ranges": "bytes",
         "Access-Control-Allow-Origin": "*",
+        "Cache-Control": "no-cache",
     }
 
     if range_header:
         bytes_range = range_header.replace("bytes=", "").split("-")
         start = int(bytes_range[0]) if bytes_range[0] else 0
         end = int(bytes_range[1]) if len(bytes_range) > 1 and bytes_range[1] else file_size - 1
+        if end >= file_size:
+            end = file_size - 1
         status = 206
         headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
 
-    headers["Content-Length"] = str(end - start + 1)
+    total_to_send = end - start + 1
+    headers["Content-Length"] = str(total_to_send)
 
     chunk_size = 1024 * 1024
     offset = start // chunk_size
@@ -265,15 +269,20 @@ async def stream_handler(request):
     await response.prepare(request)
 
     bytes_sent = 0
-    total_to_send = end - start + 1
 
     try:
         async for chunk in bot.stream_media(msg, offset=offset):
             if first_chunk_cut > 0:
+                if len(chunk) <= first_chunk_cut:
+                    first_chunk_cut -= len(chunk)
+                    continue
                 chunk = chunk[first_chunk_cut:]
                 first_chunk_cut = 0
-            if bytes_sent + len(chunk) > total_to_send:
-                chunk = chunk[:total_to_send - bytes_sent]
+
+            remaining = total_to_send - bytes_sent
+            if len(chunk) > remaining:
+                chunk = chunk[:remaining]
+
             await response.write(chunk)
             bytes_sent += len(chunk)
             if bytes_sent >= total_to_send:
@@ -301,7 +310,7 @@ async def main():
         m = await bot.send_message(CHANNEL_ID, ".")
         await m.delete()
     except Exception as e:
-        print("Channel init error:", e)
+        print("Channel init:", e)
     asyncio.create_task(keep_alive())
     app = web.Application()
     app.router.add_get("/", health_check)
