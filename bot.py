@@ -5,6 +5,7 @@ import asyncio
 import subprocess
 import aiohttp
 from aiohttp import web
+from urllib.parse import quote
 
 loop = asyncio.new_event_loop()
 asyncio.set_event_loop(loop)
@@ -50,9 +51,10 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
     thumb_path = f"/tmp/{msg_id_prefix}_thumb.jpg"
 
     try:
-        async with session.get(url) as resp:
+        headers = {"User-Agent": "Mozilla/5.0"}
+        async with session.get(url, headers=headers) as resp:
             if resp.status != 200:
-                return False
+                return f"HTTP {resp.status}"
             with open(temp_path, "wb") as f:
                 while True:
                     chunk = await resp.content.read(1024 * 1024)
@@ -76,9 +78,9 @@ async def upload_single_episode(client, session, url, ep_title, msg_id_prefix):
 
         stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
         await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
-        return True
-    except Exception:
-        return False
+        return "OK"
+    except Exception as e:
+        return str(e)
     finally:
         if os.path.exists(temp_path):
             os.remove(temp_path)
@@ -127,7 +129,12 @@ async def handle_text(client, message):
                 meta = await resp.json()
 
             files = meta.get("files", [])
-            mp4_files = [f["name"] for f in files if f.get("name", "").lower().endswith(".mp4")]
+            mp4_files = [
+                f["name"] for f in files
+                if f.get("name", "").lower().endswith(".mp4") and f.get("source") == "original"
+            ]
+            if not mp4_files:
+                mp4_files = [f["name"] for f in files if f.get("name", "").lower().endswith(".mp4")]
             mp4_files.sort()
 
             if not mp4_files:
@@ -139,16 +146,23 @@ async def handle_text(client, message):
             await status_msg.edit_text(f"🎬 تم العثور على **{total}** حلقة! سيبدأ السحب والنشر التلقائي الآن...")
 
             success_count = 0
+            last_error = ""
             for idx, fname in enumerate(mp4_files, start=1):
-                ep_url = f"https://{ARCHIVE_HOST}/download/{item_id}/{fname}"
+                encoded_fname = quote(fname)
+                ep_url = f"https://{ARCHIVE_HOST}/download/{item_id}/{encoded_fname}"
                 ep_caption = f"{show_title} - الحلقة {idx}"
                 await status_msg.edit_text(f"⏳ جاري سحب ورفع **{ep_caption}** ({idx} من {total})...")
-                ok = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}")
-                if ok:
+                res = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}")
+                if res == "OK":
                     success_count += 1
+                else:
+                    last_error = res
                 await asyncio.sleep(2)
 
-            await status_msg.edit_text(f"🎉 اكتمل رفع الموسم بنجاح! تم نشر **{success_count}** من أصل **{total}** حلقة في القناة.")
+            if success_count == 0 and last_error:
+                await status_msg.edit_text(f"❌ فشل رفع الحلقات. السبب:\n`{last_error}`")
+            else:
+                await status_msg.edit_text(f"🎉 اكتمل رفع الموسم بنجاح! تم نشر **{success_count}** من أصل **{total}** حلقة في القناة.")
         return
 
     url = raw_url
@@ -160,11 +174,11 @@ async def handle_text(client, message):
     status_msg = await message.reply_text("⏳ جاري سحب الحلقة...", quote=True)
 
     async with aiohttp.ClientSession() as session:
-        ok = await upload_single_episode(client, session, url, ep_title, str(message.id))
-        if ok:
+        res = await upload_single_episode(client, session, url, ep_title, str(message.id))
+        if res == "OK":
             await status_msg.delete()
         else:
-            await status_msg.edit_text("❌ فشل تحميل أو رفع الحلقة.")
+            await status_msg.edit_text(f"❌ فشل تحميل أو رفع الحلقة:\n`{res}`")
 
 async def stream_handler(request):
     try:
