@@ -297,6 +297,11 @@ async def keep_alive():
 
 async def main():
     await bot.start()
+    try:
+        m = await bot.send_message(CHANNEL_ID, ".")
+        await m.delete()
+    except Exception as e:
+        print("Channel init error:", e)
     asyncio.create_task(keep_alive())
     app = web.Application()
     app.router.add_get("/", health_check)
