@@ -14,7 +14,6 @@ API_HASH = os.environ.get("API_HASH")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
 APP_URL = os.environ.get("APP_URL").rstrip("/")
 PORT = int(os.environ.get("PORT", 8080))
-CHANNEL_ID = -1005788546296
 
 bot = Client("stream_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 
@@ -29,26 +28,37 @@ async def handle_video(client, message):
         quote=True
     )
 
-@bot.on_message(filters.text)
+@bot.on_message(filters.private & filters.text)
 async def handle_text(client, message):
     if not message.text:
         return
 
     if message.text.strip() == "/start":
-        await message.reply_text("👋 أهلاً بك! أرسل لي رابط الحلقة الآن وسأرفعها لقناتك فوراً.")
+        await message.reply_text(
+            "👋 **أهلاً بك!**\n\n"
+            "أرسل لي رابط الحلقة واكتب بجانبه الاسم الذي تريده، مثلاً:\n"
+            "`https://pixeldrain.com هزيم الرعد الحلقة 4`"
+        )
         return
 
     url_match = re.search(r'(https?://[^\s]+)', message.text)
     if not url_match:
         return
 
-    url = url_match.group(1)
+    raw_url = url_match.group(1)
+    url = raw_url
     if "pixeldrain.com" in url:
         file_id = url.rstrip("/").split("/")[-1].split("?")[0]
         url = "https://pixeldrain.com" + "/api/file/" + file_id
 
-    custom_caption = message.text.replace(url_match.group(1), "").strip()
-    temp_path = f"/tmp/{message.id}_episode.mp4"
+    # استخراج الاسم الجديد من رسالتك لتعديل اسم الملف وعنوان الفيديو
+    custom_name = message.text.replace(raw_url, "").strip()
+    if custom_name:
+        safe_filename = re.sub(r'[\\/*?:"<>|]', "", custom_name) + ".mp4"
+    else:
+        safe_filename = "episode.mp4"
+
+    temp_path = f"/tmp/{message.id}_{safe_filename}"
 
     status_msg = await message.reply_text("⏳ جاري سحب الحلقة إلى السيرفر...", quote=True)
 
@@ -56,7 +66,7 @@ async def handle_text(client, message):
         async with aiohttp.ClientSession() as session:
             async with session.get(url) as resp:
                 if resp.status != 200:
-                    await status_msg.edit_text(f"❌ فشل التحميل (رمز الخطأ: {resp.status})")
+                    await status_msg.edit_text(f"❌ فشل التحميل من الرابط (رمز الخطأ: {resp.status})")
                     return
 
                 with open(temp_path, "wb") as f:
@@ -66,19 +76,20 @@ async def handle_text(client, message):
                             break
                         f.write(chunk)
 
-        await status_msg.edit_text("📤 جاري رفع الحلقة إلى قناتك الخاصة...")
+        await status_msg.edit_text("📤 جاري رفع الحلقة إليك بالاسم الجديد...")
 
         sent_msg = await client.send_video(
-            chat_id=CHANNEL_ID,
+            chat_id=message.chat.id,
             video=temp_path,
-            caption=custom_caption if custom_caption else None,
+            file_name=safe_filename,
+            caption=f"🎬 **{custom_name}**" if custom_name else None,
             supports_streaming=True
         )
 
-        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
+        stream_link = f"{APP_URL}/watch/{message.chat.id}/{sent_msg.id}.mp4"
         await status_msg.edit_text(
-            f"✅ **تم الرفع إلى القناة بنجاح!**\n\n"
-            f"🎬 **رابط البث المباشر لتطبيقك:**\n`{stream_link}`"
+            f"✅ **تم الرفع بنجاح!**\n\n"
+            f"🔗 **رابط البث المباشر لتطبيقك:**\n`{stream_link}`"
         )
 
     except Exception as e:
