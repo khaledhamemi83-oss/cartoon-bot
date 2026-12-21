@@ -45,7 +45,7 @@ async def handle_text(client, message):
     url = url_match.group(1)
     if "pixeldrain.com" in url:
         file_id = url.rstrip("/").split("/")[-1].split("?")[0]
-        url = f"https://pixeldrain.com{file_id}"
+        url = "https://pixeldrain.com" + "/api/file/" + file_id
 
     custom_caption = message.text.replace(url_match.group(1), "").strip()
     temp_path = f"/tmp/{message.id}_episode.mp4"
