@@ -1,344 +1,122 @@
 import os
 import re
-import gc
-import json
+import math
 import asyncio
-import subprocess
-import aiohttp
-import imageio_ffmpeg
 from aiohttp import web
-from urllib.parse import quote
-
-loop = asyncio.new_event_loop()
-asyncio.set_event_loop(loop)
-
 from pyrogram import Client, filters
 
 API_ID = int(os.environ.get("API_ID"))
 API_HASH = os.environ.get("API_HASH")
 BOT_TOKEN = os.environ.get("BOT_TOKEN")
-APP_URL = os.environ.get("APP_URL").rstrip("/")
-PORT = int(os.environ.get("PORT", 8080))
-CHANNEL_ID = -1005788546296
-
-ARCHIVE_HOST = ".".join(["archive", "org"])
-PIXELDRAIN_HOST = ".".join(["pixeldrain", "com"])
-FFMPEG_BIN = imageio_ffmpeg.get_ffmpeg_exe()
+APP_URL = os.environ.get("APP_URL", "").rstrip("/")
 
 bot = Client("stream_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
+routes = web.RouteTableDef()
 
-def process_and_compress_video(raw_path, out_path, thumb_path):
-    duration, width, height = 1440, 640, 360
-    has_thumb = False
-    try:
-        cmd_compress = [
-            FFMPEG_BIN, "-y", "-i", raw_path,
-            "-vf", "scale=-2:360",
-            "-c:v", "libx264", "-b:v", "75k", "-maxrate", "85k", "-bufsize", "170k",
-            "-preset", "ultrafast",
-            "-c:a", "aac", "-b:a", "24k", "-ac", "1",
-            "-movflags", "+faststart",
-            out_path
-        ]
-        subprocess.run(cmd_compress, capture_output=True, timeout=540)
-        target = out_path if (os.path.exists(out_path) and os.path.getsize(out_path) > 10000) else raw_path
-
-        subprocess.run([FFMPEG_BIN, "-y", "-i", target, "-ss", "00:01:00", "-vframes", "1", "-q:v", "2", thumb_path], capture_output=True, timeout=20)
-        if os.path.exists(thumb_path):
-            has_thumb = True
-        return target, duration, width, height, (thumb_path if has_thumb else None)
-    except Exception:
-        return raw_path, duration, width, height, None
-async def upload_single_episode(client, session, url, ep_title, msg_id_prefix, status_msg=None):
-    safe_filename = re.sub(r'[\\/*?:"<>|]', "", ep_title) + ".mp4"
-    raw_path = f"/tmp/raw_{msg_id_prefix}_{safe_filename}"
-    out_path = f"/tmp/opt_{msg_id_prefix}_{safe_filename}"
-    thumb_path = f"/tmp/{msg_id_prefix}_thumb.jpg"
-
-    try:
-        headers = {"User-Agent": "Mozilla/5.0"}
-        timeout = aiohttp.ClientTimeout(total=600, sock_connect=30, sock_read=60)
-        async with session.get(url, headers=headers, timeout=timeout) as resp:
-            if resp.status != 200:
-                return f"HTTP {resp.status}"
-            with open(raw_path, "wb") as f:
-                while True:
-                    chunk = await resp.content.read(1024 * 1024)
-                    if not chunk:
-                        break
-                    f.write(chunk)
-
-        if status_msg:
-            try:
-                await status_msg.edit_text(f"⚙️ جاري ضغط وتسريع **{ep_title}** لتعمل بسرعة على أي إنترنت...")
-            except Exception:
-                pass
-
-        final_path, duration, width, height, thumb = await asyncio.to_thread(
-            process_and_compress_video, raw_path, out_path, thumb_path
-        )
-
-        if status_msg:
-            try:
-                await status_msg.edit_text(f"⬆️ جاري رفع **{ep_title}** إلى القناة...")
-            except Exception:
-                pass
-
-        sent_msg = await asyncio.wait_for(
-            client.send_video(
-                chat_id=CHANNEL_ID,
-                video=final_path,
-                file_name=safe_filename,
-                caption=ep_title,
-                duration=duration,
-                width=width,
-                height=height,
-                thumb=thumb,
-                supports_streaming=True
-            ),
-            timeout=600
-        )
-
-        stream_link = f"{APP_URL}/watch/{CHANNEL_ID}/{sent_msg.id}.mp4"
-        await sent_msg.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
-        return "OK"
-    except asyncio.TimeoutError:
-        return "انتهت مهلة التحميل أو الضغط (Timeout)"
-    except Exception as e:
-        return str(e)
-    finally:
-        for p in [raw_path, out_path, thumb_path]:
-            if os.path.exists(p):
-                os.remove(p)
-        gc.collect()
-
-@bot.on_message(filters.chat(CHANNEL_ID))
-async def cache_channel(client, message):
-    pass
-
-@bot.on_message(filters.video | filters.document)
-async def handle_video(client, message):
+@bot.on_message(filters.channel & (filters.video | filters.document))
+async def channel_post_handler(client, message):
     media = message.video or message.document
     if not media:
         return
-    stream_link = f"{APP_URL}/watch/{message.chat.id}/{message.id}.mp4"
-    await message.reply_text(f"✅ **رابط البث المباشر:**\n\n`{stream_link}`", quote=True)
-@bot.on_message(filters.private & filters.text)
-async def handle_text(client, message):
-    if not message.text:
-        return
+    chat_id = message.chat.id
+    msg_id = message.id
+    stream_link = f"{APP_URL}/watch/{chat_id}/{msg_id}.mp4"
+    await message.reply_text(
+        f"✅ **رابط البث المباشر:**\n\n`{stream_link}`",
+        quote=True
+    )
 
-    url_match = re.search(r'(https?://[^\s]+)', message.text)
-    if not url_match:
-        return
+@routes.get("/")
+async def home(request):
+    return web.Response(text="Bot is running!", status=200)
 
-    raw_url = url_match.group(1)
-    rest_text = message.text.replace(raw_url, "").strip()
-
-    start_ep, end_ep = 1, 5
-    range_match = re.search(r'(\d+)\s*[-:]\s*(\d+)', rest_text)
-    if range_match:
-        start_ep = int(range_match.group(1))
-        end_ep = int(range_match.group(2))
-        custom_name = rest_text.replace(range_match.group(0), "").strip()
-    else:
-        custom_name = rest_text
-
-    if ARCHIVE_HOST in raw_url and not raw_url.lower().endswith(".mp4"):
-        parts = [p for p in raw_url.split("/") if p]
-        item_id = None
-        for key in ["details", "download"]:
-            if key in parts and parts.index(key) + 1 < len(parts):
-                item_id = parts[parts.index(key) + 1]
-                break
-
-        if not item_id:
-            await message.reply_text("❌ تعذر استخراج معرف الموسم.", quote=True)
-            return
-
-        status_msg = await message.reply_text("🔍 جاري فحص الموسم واستخراج قائمة الحلقات...", quote=True)
-        meta_url = f"https://{ARCHIVE_HOST}/metadata/{item_id}"
-
-        async with aiohttp.ClientSession() as session:
-            try:
-                async with session.get(meta_url, timeout=30) as resp:
-                    if resp.status != 200:
-                        await status_msg.edit_text("❌ فشل الوصول إلى بيانات الموسم.")
-                        return
-                    meta = await resp.json()
-            except Exception as e:
-                await status_msg.edit_text(f"❌ خطأ في الاتصال بالموقع:\n`{e}`")
-                return
-
-            files = meta.get("files", [])
-            mp4_files = [
-                f["name"] for f in files
-                if f.get("name", "").lower().endswith(".mp4") and f.get("source") == "original"
-            ]
-            if not mp4_files:
-                mp4_files = [f["name"] for f in files if f.get("name", "").lower().endswith(".mp4")]
-            mp4_files.sort()
-
-            if not mp4_files:
-                await status_msg.edit_text("❌ لم يتم العثور على ملفات MP4 في هذا الرابط.")
-                return
-            total = len(mp4_files)
-            start_idx = max(1, start_ep)
-            end_idx = min(total, end_ep)
-
-            if start_idx > total:
-                await status_msg.edit_text(f"❌ رقم البداية ({start_idx}) أكبر من عدد الحلقات المتوفرة ({total}).")
-                return
-
-            show_title = custom_name if custom_name else item_id
-            batch_count = end_idx - start_idx + 1
-            await status_msg.edit_text(
-                f"🎬 تم العثور على **{total}** حلقة.\n"
-                f"📦 سيتم الآن سحب وضغط ورفع **{batch_count}** حلقات (من **{start_idx}** إلى **{end_idx}**)..."
-            )
-
-            success_count = 0
-            failed_eps = []
-
-            for idx in range(start_idx, end_idx + 1):
-                fname = mp4_files[idx - 1]
-                encoded_fname = quote(fname)
-                ep_url = f"https://{ARCHIVE_HOST}/download/{item_id}/{encoded_fname}"
-                ep_caption = f"{show_title} - الحلقة {idx}"
-
-                await status_msg.edit_text(f"⏳ جاري تحميل **{ep_caption}** ({idx} من {end_idx})...")
-                res = await upload_single_episode(client, session, ep_url, ep_caption, f"{message.id}_{idx}", status_msg)
-
-                if res == "OK":
-                    success_count += 1
-                else:
-                    failed_eps.append(f"الحلقة {idx}: {res}")
-
-                await asyncio.sleep(3)
-
-            summary = f"🎉 انتهت الدفعة! تم رفع **{success_count}** من أصل **{batch_count}** حلقات (من {start_idx} إلى {end_idx})."
-            if failed_eps:
-                summary += "\n\n⚠️ حلقات تعذر رفعها:\n" + "\n".join(failed_eps)
-            if end_idx < total:
-                next_start = end_idx + 1
-                next_end = min(total, end_idx + 5)
-                summary += f"\n\n👉 لاستكمال الـ 5 حلقات التالية، أرسل:\n`{raw_url} {show_title} {next_start}-{next_end}`"
-
-            await status_msg.edit_text(summary)
-        return
-
-    url = raw_url
-    if PIXELDRAIN_HOST in url:
-        file_id = url.rstrip("/").split("/")[-1].split("?")[0]
-        url = f"https://{PIXELDRAIN_HOST}/api/file/{file_id}"
-
-    ep_title = custom_name if custom_name else "episode"
-    status_msg = await message.reply_text("⏳ جاري سحب الحلقة...", quote=True)
-
-    async with aiohttp.ClientSession() as session:
-        res = await upload_single_episode(client, session, url, ep_title, str(message.id), status_msg)
-        if res == "OK":
-            await status_msg.delete()
-        else:
-            await status_msg.edit_text(f"❌ فشل تحميل أو رفع الحلقة:\n`{res}`")
+@routes.get(r"/watch/{chat_id:-?\d+}/{msg_id:\d+}.mp4")
 async def stream_handler(request):
-    try:
-        chat_id = int(request.match_info["chat_id"])
-        msg_id = int(request.match_info["msg_id"])
-    except ValueError:
-        return web.Response(status=400, text="Invalid ID")
+    chat_id = int(request.match_info["chat_id"])
+    msg_id = int(request.match_info["msg_id"])
 
     try:
-        msg = await bot.get_messages(chat_id, msg_id)
-        media = msg.video or msg.document
-        if not msg or not media:
-            return web.Response(status=404, text="Video not found")
-    except Exception as e:
-        return web.Response(status=500, text=str(e))
+        message = await bot.get_messages(chat_id, msg_id)
+        media = message.video or message.document
+        if not media:
+            return web.Response(text="Media not found", status=404)
 
-    file_size = media.file_size
-    range_header = request.headers.get("Range")
-    start, end, status = 0, file_size - 1, 200
+        file_size = media.file_size
+        mime_type = getattr(media, "mime_type", None) or "video/mp4"
+        if not mime_type.startswith("video/"):
+            mime_type = "video/mp4"
 
-    headers = {
-        "Content-Type": "video/mp4",
-        "Accept-Ranges": "bytes",
-        "Access-Control-Allow-Origin": "*",
-        "Cache-Control": "no-cache",
-    }
+        range_header = request.headers.get("Range")
+        start = 0
+        end = file_size - 1
 
-    if range_header:
-        bytes_range = range_header.replace("bytes=", "").split("-")
-        start = int(bytes_range[0]) if bytes_range[0] else 0
-        end = int(bytes_range[1]) if len(bytes_range) > 1 and bytes_range[1] else file_size - 1
-        if end >= file_size:
-            end = file_size - 1
-        status = 206
-        headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+        if range_header:
+            match = re.match(r"bytes=(\d+)-(\d*)", range_header)
+            if match:
+                start = int(match.group(1))
+                if match.group(2):
+                    end = int(match.group(2))
 
-    total_to_send = end - start + 1
-    headers["Content-Length"] = str(total_to_send)
+        if start >= file_size:
+            return web.Response(status=416)
 
-    chunk_size = 1024 * 1024
-    offset = start // chunk_size
-    first_chunk_cut = start % chunk_size
+        content_length = end - start + 1
+        chunk_size = 1024 * 1024  # 1MB
+        offset_chunks = start // chunk_size
+        skip_bytes = start % chunk_size
 
-    response = web.StreamResponse(status=status, headers=headers)
-    await response.prepare(request)
+        headers = {
+            "Content-Type": mime_type,
+            "Accept-Ranges": "bytes",
+            "Content-Length": str(content_length),
+            "Access-Control-Allow-Origin": "*",
+            "Content-Disposition": "inline",
+        }
 
-    bytes_sent = 0
+        if range_header:
+            headers["Content-Range"] = f"bytes {start}-{end}/{file_size}"
+            status = 206
+        else:
+            status = 200
 
-    try:
-        async for chunk in bot.stream_media(msg, offset=offset):
-            if first_chunk_cut > 0:
-                if len(chunk) <= first_chunk_cut:
-                    first_chunk_cut -= len(chunk)
-                    continue
-                chunk = chunk[first_chunk_cut:]
-                first_chunk_cut = 0
+        response = web.StreamResponse(status=status, headers=headers)
+        await response.prepare(request)
 
-            remaining = total_to_send - bytes_sent
+        bytes_sent = 0
+        first_chunk = True
+
+        async for chunk in bot.stream_media(message, offset=offset_chunks):
+            if first_chunk and skip_bytes > 0:
+                chunk = chunk[skip_bytes:]
+                first_chunk = False
+            else:
+                first_chunk = False
+
+            remaining = content_length - bytes_sent
+            if remaining <= 0:
+                break
             if len(chunk) > remaining:
                 chunk = chunk[:remaining]
 
             await response.write(chunk)
             bytes_sent += len(chunk)
-            if bytes_sent >= total_to_send:
-                break
-    except Exception:
-        pass
 
-    return response
+        await response.write_eof()
+        return response
 
-async def health_check(request):
-    return web.Response(text="Bot is running!")
-
-async def keep_alive():
-    while True:
-        await asyncio.sleep(300)
-        try:
-            async with aiohttp.ClientSession() as session:
-                await session.get(APP_URL, timeout=10)
-        except Exception:
-            pass
-
-async def main():
-    await bot.start()
-    try:
-        m = await bot.send_message(CHANNEL_ID, ".")
-        await m.delete()
     except Exception as e:
-        print("Channel init:", e)
-    asyncio.create_task(keep_alive())
+        return web.Response(text=f"Error: {str(e)}", status=500)
+
+async def start_services():
+    await bot.start()
     app = web.Application()
-    app.router.add_get("/", health_check)
-    app.router.add_get("/watch/{chat_id}/{msg_id}.mp4", stream_handler)
+    app.add_routes(routes)
     runner = web.AppRunner(app)
     await runner.setup()
-    site = web.TCPSite(runner, "0.0.0.0", PORT)
+    port = int(os.environ.get("PORT", 8080))
+    site = web.TCPSite(runner, "0.0.0.0", port)
     await site.start()
-    print("Server started successfully!")
     await asyncio.Event().wait()
 
 if __name__ == "__main__":
-    loop.run_until_complete(main())
+    asyncio.get_event_loop().run_until_complete(start_services())
