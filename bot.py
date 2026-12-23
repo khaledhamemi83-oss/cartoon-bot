@@ -1,6 +1,7 @@
 import os
 import shutil
 import asyncio
+import subprocess
 import imageio_ffmpeg
 from aiohttp import web
 from pyrogram import Client, filters
@@ -17,7 +18,6 @@ routes = web.RouteTableDef()
 
 @bot.on_message(filters.channel & (filters.video | filters.document))
 async def channel_post_handler(client, message):
-    # تجاهل أي منشورات داخل قناة المخزن حتى لا يعالج البوت ملفاته
     if message.chat.id == STORAGE_CHANNEL:
         return
 
@@ -34,10 +34,8 @@ async def channel_post_handler(client, message):
     input_path = os.path.join(work_dir, "input.mp4")
 
     try:
-        # 1. تحميل الفيديو من قناتك إلى السيرفر
         await client.download_media(message, file_name=input_path)
 
-        # 2. تقطيع الفيديو إلى أجزاء 10 ثوانٍ بدون فقدان الجودة
         m3u8_path = os.path.join(work_dir, "index.m3u8")
         seg_pattern = os.path.join(work_dir, "seg_%03d.ts")
         cmd = [
@@ -54,7 +52,6 @@ async def channel_post_handler(client, message):
         if os.path.exists(input_path):
             os.remove(input_path)
 
-        # 3. رفع الأجزاء الصغيرة إلى قناة المخزن وبناء قائمة التشغيل
         with open(m3u8_path, "r") as f:
             lines = f.readlines()
 
