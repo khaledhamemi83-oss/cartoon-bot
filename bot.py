@@ -5,6 +5,7 @@ import subprocess
 import imageio_ffmpeg
 from aiohttp import web
 from pyrogram import Client, filters
+from pyrogram.errors import FloodWait
 
 API_ID = int(os.environ.get("API_ID"))
 API_HASH = os.environ.get("API_HASH")
@@ -15,6 +16,15 @@ FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
 
 bot = Client("stream_bot", api_id=API_ID, api_hash=API_HASH, bot_token=BOT_TOKEN)
 routes = web.RouteTableDef()
+
+async def safe_send_doc(client, chat_id, file_path):
+    while True:
+        try:
+            msg = await client.send_document(chat_id, file_path, disable_notification=True)
+            await asyncio.sleep(1.5)
+            return msg
+        except FloodWait as e:
+            await asyncio.sleep(e.value + 2)
 
 @bot.on_message(filters.channel & (filters.video | filters.document))
 async def channel_post_handler(client, message):
@@ -27,7 +37,7 @@ async def channel_post_handler(client, message):
 
     chat_id = message.chat.id
     msg_id = message.id
-    status_msg = await message.reply_text("⏳ **جاري تقطيع الحلقة ورفعها للمخزن...**", quote=True)
+    status_msg = await message.reply_text("⏳ **جاري تقطيع الحلقة ورفعها للمخزن بأمان...**", quote=True)
 
     work_dir = f"/tmp/hls_{chat_id}_{msg_id}"
     os.makedirs(work_dir, exist_ok=True)
@@ -41,7 +51,7 @@ async def channel_post_handler(client, message):
         cmd = [
             FFMPEG_PATH, "-i", input_path,
             "-c", "copy",
-            "-hls_time", "10",
+            "-hls_time", "30",
             "-hls_list_size", "0",
             "-hls_segment_filename", seg_pattern,
             m3u8_path
@@ -60,7 +70,7 @@ async def channel_post_handler(client, message):
             clean_line = line.strip()
             if clean_line.endswith(".ts"):
                 seg_file = os.path.join(work_dir, clean_line)
-                sent_seg = await client.send_document(STORAGE_CHANNEL, seg_file, disable_notification=True)
+                sent_seg = await safe_send_doc(client, STORAGE_CHANNEL, seg_file)
                 seg_url = f"{APP_URL}/seg/{STORAGE_CHANNEL}/{sent_seg.id}.ts"
                 new_m3u8_lines.append(seg_url + "\n")
                 os.remove(seg_file)
@@ -71,7 +81,7 @@ async def channel_post_handler(client, message):
         with open(final_m3u8, "w") as f:
             f.writelines(new_m3u8_lines)
 
-        sent_m3u8 = await client.send_document(STORAGE_CHANNEL, final_m3u8, disable_notification=True)
+        sent_m3u8 = await safe_send_doc(client, STORAGE_CHANNEL, final_m3u8)
         hls_link = f"{APP_URL}/hls/{STORAGE_CHANNEL}/{sent_m3u8.id}.m3u8"
 
         await status_msg.edit_text(
